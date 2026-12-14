@@ -20,6 +20,7 @@
 
 #include <stdint.h>
 #include <i2c_private.h>
+#include "controller.h"
 
 int __attribute__((no_reorder)) _start()
 {
@@ -104,6 +105,8 @@ static ULONG ExpungeLib(struct I2C_Base *I2C_Base asm("a6"))
         // if (I2C_Base->vc4_DOSBase != NULL)
         //     CloseLibrary((struct Library *)I2C_Base->vc4_DOSBase);
 
+        releaseI2C((struct I2CDriver *)I2C_Base);
+
         /* Save seglist */
         segList = I2C_Base->SegList;
 
@@ -148,42 +151,13 @@ struct I2C_Base * LibInit(
     struct ExecBase *SysBase asm("a6")
 )
 {
-    APTR DeviceTreeBase = OpenResource("devicetree.resource");
     struct I2C_Base *I2cBase = base;
     I2cBase->SegList = seglist;
     I2cBase->LibNode.lib_Revision = LIBRARY_REVISION;
     I2cBase->SysBase = SysBase;
-    I2cBase->PeripheralBase = NULL;
+    InitSemaphore(&I2cBase->SemIo);
 
-    /* Find out peripheral base address - this is the first mapping of /soc */
-    if (DeviceTreeBase) {
-        APTR key = DT_OpenKey("/soc");
-        APTR prop = DT_FindProperty(key, "ranges");
-        const ULONG *ranges = DT_GetPropValue(prop);
-
-        if (ranges) {
-            ULONG address_cells = *(ULONG*)DT_GetPropValue(DT_FindProperty(key, "#address-cells"));
-            ULONG address_cells_parent = *(ULONG*)DT_GetPropValue(DT_FindProperty(DT_GetParent(key), "#address-cells"));
-            
-            /* Don't search intensively, first range is our expected match */
-            ranges += address_cells; // Skip base address from VC4 perspective
-            uint64_t base = 0;
-
-            /* Pull data cells containing the base address from CPU perspective */
-            while (address_cells_parent--) {
-                base = (base << 32) | *ranges++;
-            }
-
-            I2cBase->PeripheralBase = (APTR)(ULONG)base;
-        }
-    }
-
-    /* Fallback - if the code above failed, use fallback value (might be wrong, though) */
-    if (I2cBase->PeripheralBase == NULL) {
-        I2cBase->PeripheralBase = (APTR)0xf2000000;
-    }
-
-    return I2cBase;
+    return discoverI2C((struct I2CDriver *)base) ? base : NULL;
 }
 
 static uint32_t vc4_functions[] = {
@@ -201,11 +175,13 @@ static uint32_t vc4_functions[] = {
     (uint32_t)I2CErrText,
     (uint32_t)ShutDownI2C,
     (uint32_t)BringBackI2C,
+    (uint32_t)FindI2CBus,
+    (uint32_t)TransferI2C,
     -1
 };
 
 const uint32_t InitTable[4] = {
-    sizeof(struct I2C_Base),
+    sizeof(struct I2CDriver),
     (uint32_t)vc4_functions,
     0,
     (uint32_t)LibInit

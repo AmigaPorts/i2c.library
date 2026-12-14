@@ -55,4 +55,8 @@ void ShutDownI2C(REGARG(struct I2C_Base *i2cBase, "a6"));
 
 BYTE BringBackI2C(REGARG(struct I2C_Base *i2cBase, "a6"));
 
+APTR FindI2CBus(REGARG(APTR controller, "a0"), REGARG(struct I2C_Base *base, "a6"));
+ULONG TransferI2C(REGARG(APTR bus, "a0"), REGARG(const struct I2CRequest *request, "a1"),
+    REGARG(struct I2C_Base *base, "a6"));
+
 #endif // I2C_PRIVATE_H

@@ -26,6 +26,8 @@ STRPTR I2CErrText(
 		case 3:  return "SDA trashed";
 		case 4:  return "SDA always LO";
 		case 5:  return "SDA always HI";
+		case SCL_TIMEOUT: return "SCL timeout";
+		case I2C_UNSUPPORTED: return "unsupported transfer";
 		case 8:
 			// Decode alloc error
 			switch(ubAllocError) {

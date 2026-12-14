@@ -9,6 +9,10 @@
 #include <exec/libraries.h>
 #endif
 
+#ifndef EXEC_SEMAPHORES_H
+#include <exec/semaphores.h>
+#endif
+
 // I2C library interface taken from i2clib40 package on Aminet
 
 // If you call SetI2CDelay only to read the delay, not change it:
@@ -43,7 +47,8 @@ enum {
     SDA_HI, // SDA always HI / or none at all? */
     SCL_TIMEOUT, // \_Might make sense for interfaces that can */
     SCL_HI,      // / read the clock line, but currently none can. */
-    I2C_HARDW_BUSY // Hardware allocation failed
+    I2C_HARDW_BUSY, // Hardware allocation failed
+    I2C_UNSUPPORTED // Requested operation unavailable on this controller (V41)
 };
 
 /*
@@ -74,6 +79,17 @@ struct I2C_Base
     BPTR SegList;
     APTR I2cHwRegs;
     APTR PeripheralBase;
+};
+
+/* V41. Use an unshifted 7-bit address with TransferI2C. When both
+ * lengths are nonzero the read starts with a repeated START. */
+struct I2CRequest
+{
+    UWORD address;
+    UWORD write_size;
+    const UBYTE *write_data;
+    UWORD read_size;
+    UBYTE *read_data;
 };
 
 #endif /* LIBRARIES_I2C_H */

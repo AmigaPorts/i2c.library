@@ -16,4 +16,10 @@ STRPTR GetI2COpponent() ()
 STRPTR I2CErrText(ULONG errnum) (D0)
 void ShutDownI2C() ()
 BYTE BringBackI2C() ()
+==include <libraries/i2c.h>
+* V41: controller is a devicetree.resource key or pcie.library board.
+* NULL selects the default bus.
+* The returned handle is valid while the library is open.
+APTR FindI2CBus(APTR controller) (A0)
+ULONG TransferI2C(APTR bus, const struct I2CRequest *request) (A0,A1)
 ==end
