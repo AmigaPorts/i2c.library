@@ -401,6 +401,10 @@ BOOL discoverI2C(struct I2CDriver *driver)
     }
 
     struct Library *PCIEBase = driver->pci = OpenLibrary("pcie.library", 2);
+    if (!PCIEBase) {
+        PCIEBase = driver->pci = OpenLibrary("bcmpcie.library", 2);
+    }
+
     if (PCIEBase) {
         struct pci_dev *board = NULL;
         while ((board = pci_find_device(0xffff, 0xffff, board))) {
