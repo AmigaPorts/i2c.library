@@ -3,8 +3,7 @@
  */
 #include "devicetree_address.h"
 #include <stdint.h>
-#define __NOLIBBASE__
-#include <proto/devicetree.h>
+#include "tree_client.h"
 
 static uint32_t cell(const UBYTE* value)
 {

@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include <exec/types.h>
-#include <proto/exec.h>
+#include "exec_client.h"
 #include "i2c_private.h"
 #include "controller.h"
 

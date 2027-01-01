@@ -5,6 +5,13 @@ include(cmake/verstring.cmake)
 include(cmake/sfdc.cmake)
 
 get_verstring(VERSTRING)
+if(AMIGAOS4)
+    add_library(i2c INTERFACE)
+    target_include_directories(i2c INTERFACE "${PROJECT_SOURCE_DIR}/include")
+    add_subdirectory(src/os4)
+    return()
+endif()
+
 sfdc(sfd/i2c_lib.sfd)
 
 if(NOT TARGET devicetree)

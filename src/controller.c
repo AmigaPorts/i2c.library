@@ -10,11 +10,12 @@
 #include <exec/memory.h>
 #include <devices/timer.h>
 #include <libraries/pcitags.h>
-#define __NOLIBBASE__
-#include <proto/devicetree.h>
-#include <proto/exec.h>
-#include <proto/pcie.h>
+#include "tree_client.h"
+#include "exec_client.h"
+#include "pci_client.h"
+#ifndef __amigaos4__
 #include <proto/timer.h>
+#endif
 
 static BOOL matches(APTR DeviceTreeBase, APTR key, const char *name, const char *expected)
 {
@@ -64,7 +65,14 @@ static APTR alias(APTR DeviceTreeBase, const char *key, const char *name)
 static struct I2CBus *newBus(struct I2CDriver *driver, APTR node)
 {
     struct ExecBase *SysBase = driver->base.SysBase;
+#ifdef __amigaos4__
+    const struct TagItem tags[] = {
+        {AVT_Type, MEMF_SHARED}, {AVT_ClearWithValue, 0}, {TAG_DONE, 0}
+    };
+    struct I2CBus *bus = AllocVecTagList(sizeof(*bus), tags);
+#else
     struct I2CBus *bus = AllocMem(sizeof(*bus), MEMF_PUBLIC | MEMF_CLEAR);
+#endif
     if (bus) {
         bus->node = node;
         bus->next = driver->buses;
@@ -73,6 +81,17 @@ static struct I2CBus *newBus(struct I2CDriver *driver, APTR node)
     return bus;
 }
 
+static void freeBus(struct I2CDriver *driver, struct I2CBus *bus)
+{
+    struct ExecBase *SysBase = driver->base.SysBase;
+#ifdef __amigaos4__
+    FreeVec(bus);
+#else
+    FreeMem(bus, sizeof(*bus));
+#endif
+}
+
+#ifndef __amigaos4__
 static BOOL findBsc(struct I2CDriver *driver, APTR root)
 {
     APTR DeviceTreeBase = driver->tree;
@@ -129,6 +148,8 @@ static BOOL findBsc(struct I2CDriver *driver, APTR root)
     return TRUE;
 }
 
+#endif
+
 static BOOL integer(APTR DeviceTreeBase, APTR node, const char *name, ULONG *value)
 {
     APTR prop = DT_FindProperty(node, name);
@@ -146,7 +167,7 @@ static BOOL integer(APTR DeviceTreeBase, APTR node, const char *name, ULONG *val
 static struct pci_dev *acpiFunction(struct I2CDriver *driver, APTR key, unsigned depth)
 {
     APTR DeviceTreeBase = driver->tree;
-    struct Library *PCIEBase = driver->pci;
+    I2CPciClient *PCIEBase = driver->pci;
     APTR parent = DT_GetParent(key);
     ULONG adr, bus = 0;
     if (depth > 32 || !parent || !integer(DeviceTreeBase, key, "acpi,adr", &adr) ||
@@ -174,7 +195,7 @@ static struct pci_dev *acpiFunction(struct I2CDriver *driver, APTR key, unsigned
 }
 
 /* PME_Status is write-one-to-clear. Preserve a pending wake event. */
-static void setPowerState(struct Library *PCIEBase, struct pci_dev *board,
+static void setPowerState(I2CPciClient *PCIEBase, struct pci_dev *board,
     ULONG offset, UWORD control, UWORD state)
 {
     pci_write_config_word(offset, (control & ~0x8003U) | state, board);
@@ -182,7 +203,7 @@ static void setPowerState(struct Library *PCIEBase, struct pci_dev *board,
 
 static BOOL wakeBus(struct I2CDriver *driver, struct I2CBus *bus)
 {
-    struct Library *PCIEBase = driver->pci;
+    I2CPciClient *PCIEBase = driver->pci;
     struct ExecBase *SysBase = driver->base.SysBase;
     ULONG capability = FindCapability(bus->board, 1);
     if (!capability) {
@@ -203,12 +224,43 @@ static BOOL wakeBus(struct I2CDriver *driver, struct I2CBus *bus)
         return FALSE;
     }
 
-    struct timerequest timer = {0};
-    timer.tr_node.io_Message.mn_Length = sizeof(timer);
-    if (OpenDevice(TIMERNAME, UNIT_MICROHZ, &timer.tr_node, 0)) {
+#ifdef __amigaos4__
+    struct MsgPort *replies = AllocSysObject(ASOT_PORT, NULL);
+    if (!replies) {
         return FALSE;
     }
-    struct Device *TimerBase = timer.tr_node.io_Device;
+
+    const struct TagItem tags[] = {
+        {ASOIOR_Size, sizeof(struct TimeRequest)},
+        {ASOIOR_ReplyPort, (ULONG)replies},
+        {TAG_DONE, 0}
+    };
+    struct TimeRequest *timer = AllocSysObject(ASOT_IOREQUEST, tags);
+    BOOL waited = FALSE;
+    if (timer) {
+        if (!OpenDevice(TIMERNAME, UNIT_MICROHZ, &timer->Request, 0)) {
+            bus->power_offset = offset;
+            bus->previous_power = state;
+            setPowerState(PCIEBase, bus->board, offset, control, 0);
+
+            /* PCI PM requires 10 ms after D3hot -> D0 before accessing the device. */
+            timer->Request.io_Command = TR_ADDREQUEST;
+            timer->Time.Seconds = 0;
+            timer->Time.Microseconds = 10000;
+            waited = DoIO(&timer->Request) == 0;
+            CloseDevice(&timer->Request);
+        }
+        FreeSysObject(ASOT_IOREQUEST, timer);
+    }
+    FreeSysObject(ASOT_PORT, replies);
+#else
+    struct timerequest timer = {0};
+    struct IORequest *io = &timer.tr_node;
+    io->io_Message.mn_Length = sizeof(timer);
+    if (OpenDevice(TIMERNAME, UNIT_MICROHZ, io, 0)) {
+        return FALSE;
+    }
+    struct Device *TimerBase = io->io_Device;
     struct EClockVal start, now;
     ULONG frequency = ReadEClock(&start);
     if (frequency) {
@@ -222,15 +274,17 @@ static BOOL wakeBus(struct I2CDriver *driver, struct I2CBus *bus)
             ReadEClock(&now);
         } while ((ULONG)(now.ev_lo - start.ev_lo) < ticks);
     }
-    CloseDevice(&timer.tr_node);
-    return frequency && !(pci_read_config_word(offset, bus->board) & 3);
+    CloseDevice(io);
+    BOOL waited = frequency != 0;
+#endif
+    return waited && !(pci_read_config_word(offset, bus->board) & 3);
 }
 
 /* Intel mobile PCH I/O datasheet, vol. 2, section 16.3.1.
  * The low two bits release the I2C core. DMA has its own reset bit. */
 enum { LPSS_RESETS = 0x204, LPSS_I2C_RELEASE = 3, DW_COMP_TYPE = 0xfc };
 
-static BOOL enablePciController(struct Library *PCIEBase, struct I2CBus *bus)
+static BOOL enablePciController(I2CPciClient *PCIEBase, struct I2CBus *bus)
 {
     UBYTE *regs = (UBYTE *)bus->registers;
     ULONG reset = pci_inl(regs + LPSS_RESETS);
@@ -253,7 +307,7 @@ static BOOL enablePciController(struct Library *PCIEBase, struct I2CBus *bus)
 
 static void releaseBus(struct I2CDriver *driver, struct I2CBus *bus)
 {
-    struct Library *PCIEBase = driver->pci;
+    I2CPciClient *PCIEBase = driver->pci;
     if (bus->board) {
         if (bus->released_reset) {
             UBYTE *reg = (UBYTE *)bus->registers + LPSS_RESETS;
@@ -280,7 +334,7 @@ static void releaseBus(struct I2CDriver *driver, struct I2CBus *bus)
 
 static void findPciBus(struct I2CDriver *driver, struct pci_dev *board)
 {
-    struct Library *PCIEBase = driver->pci;
+    I2CPciClient *PCIEBase = driver->pci;
     /* Sunrise Point-LP exposes up to six DesignWare Serial IO I2C functions. */
     if (board->vendor != 0x8086 || board->device < 0x9d60 || board->device > 0x9d65) {
         return;
@@ -292,7 +346,8 @@ static void findPciBus(struct I2CDriver *driver, struct pci_dev *board)
         {PRM_MemoryAddr0, (ULONG)&address}, {PRM_MemorySize0, (ULONG)&size},
         {PRM_MemoryFlags0, (ULONG)&flags}, {TAG_DONE, 0}
     };
-    if (GetBoardAttrsA(board, attrs) != 3 || !address || (flags & 1) || size < LPSS_RESETS + 4) {
+    if (GetBoardAttrsA(board, attrs) != 3 || !address || (flags & 1) ||
+        size < LPSS_RESETS + 4 || size - 1 > ~0UL - address) {
         return;
     }
 
@@ -321,9 +376,8 @@ static void findPciBus(struct I2CDriver *driver, struct pci_dev *board)
         }
         releaseBus(driver, bus);
     }
-    struct ExecBase *SysBase = driver->base.SysBase;
     driver->buses = bus->next;
-    FreeMem(bus, sizeof(*bus));
+    freeBus(driver, bus);
 }
 
 /* Each enabled peripheral's GenericSerialBus resource names its controller.
@@ -379,14 +433,25 @@ BOOL discoverI2C(struct I2CDriver *driver)
     if (!DeviceTreeBase) {
         return FALSE;
     }
+#ifdef __amigaos4__
+    DeviceTreeBase = GetInterface(DeviceTreeBase, "main", 1, NULL);
+    if (!DeviceTreeBase) {
+        return FALSE;
+    }
+#endif
     driver->tree = DeviceTreeBase;
     APTR root = DT_OpenKey("/");
     if (!root) {
+        releaseI2C(driver);
         return FALSE;
     }
-    findBsc(driver, root);
 
     APTR key = NULL;
+#ifndef __amigaos4__
+    // On OS4 only use BARs mapped by pcie.library. A raw device-tree
+    // register address alone does not grant access to that physical page.
+    findBsc(driver, root);
+
     while ((key = dtFindCompatible(DeviceTreeBase, root, key, "snps,designware-i2c"))) {
         ++driver->described_buses;
         ULONG address, size;
@@ -400,10 +465,23 @@ BOOL discoverI2C(struct I2CDriver *driver)
         }
     }
 
-    struct Library *PCIEBase = driver->pci = OpenLibrary("pcie.library", 2);
-    if (!PCIEBase) {
-        PCIEBase = driver->pci = OpenLibrary("bcmpcie.library", 2);
+#endif
+    struct Library *library = OpenLibrary("pcie.library", 2);
+    if (!library) {
+        library = OpenLibrary("bcmpcie.library", 2);
     }
+
+#ifdef __amigaos4__
+    if (library) {
+        driver->pci = (APTR)GetInterface(library, "main", 1, NULL);
+        if (!driver->pci) {
+            CloseLibrary(library);
+        }
+    }
+#else
+    driver->pci = library;
+#endif
+    I2CPciClient *PCIEBase = driver->pci;
 
     if (PCIEBase) {
         struct pci_dev *board = NULL;
@@ -454,12 +532,27 @@ void releaseI2C(struct I2CDriver *driver)
         struct I2CBus *bus = driver->buses;
         driver->buses = bus->next;
         releaseBus(driver, bus);
-        FreeMem(bus, sizeof(*bus));
+        freeBus(driver, bus);
     }
     if (driver->pci) {
+#ifdef __amigaos4__
+        struct Library *library = driver->pci->Data.LibBase;
+        DropInterface((struct Interface *)driver->pci);
+        CloseLibrary(library);
+#else
         CloseLibrary(driver->pci);
+#endif
         driver->pci = NULL;
     }
+#ifdef __amigaos4__
+    if (driver->tree) {
+        DropInterface(driver->tree);
+    }
+#endif
+    driver->tree = NULL;
+    driver->default_bus = NULL;
+    driver->described_buses = 0;
+    driver->base.I2cHwRegs = NULL;
 }
 
 APTR FindI2CBus(REGARG(APTR controller, "a0"), REGARG(struct I2C_Base *base, "a6"))
@@ -480,6 +573,12 @@ ULONG transferI2C(struct I2C_Base *base, struct I2CBus *bus, struct I2CTransfer 
 {
     struct ExecBase *SysBase = base->SysBase;
     ObtainSemaphore(&base->SemIo);
+#ifdef __amigaos4__
+    if (((struct I2CDriver *)base)->shutdown) {
+        ReleaseSemaphore(&base->SemIo);
+        return (I2C_ACTIVE << 16) | (I2C_HARDW_BUSY << 8);
+    }
+#endif
     base->SendCalls += xfer->write_size || (!xfer->read_size && !xfer->read_only);
     base->RecvCalls += xfer->read_size || xfer->read_only;
     UBYTE error = bus ? bus->transfer(bus, xfer) : I2C_HARDW_BUSY;

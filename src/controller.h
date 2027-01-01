@@ -33,13 +33,22 @@ struct I2CBus {
     BOOL timing_invalid;
 };
 
+#ifdef __amigaos4__
+typedef struct PCIEIFace I2CPciClient;
+#else
+typedef struct Library I2CPciClient;
+#endif
+
 struct I2CDriver {
     struct I2C_Base base;
     APTR tree;
-    struct Library *pci;
+    I2CPciClient *pci;
     struct I2CBus *buses;
     struct I2CBus *default_bus;
     ULONG described_buses;
+#ifdef __amigaos4__
+    BOOL shutdown;
+#endif
 };
 
 BOOL discoverI2C(struct I2CDriver *driver);
