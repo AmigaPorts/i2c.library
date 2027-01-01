@@ -6,7 +6,7 @@ if(NOT TARGET pcie)
     include(FetchContent)
     FetchContent_Declare(i2c_pcie
         GIT_REPOSITORY https://github.com/AmigaPorts/pcie.library.git
-        GIT_TAG e325a48f98fe7bcb9018254059ee275082890f8b
+        GIT_TAG 7936f2a2a4a8e37eb648fff1921afd20fdb74929
     )
     FetchContent_GetProperties(i2c_pcie)
     if(NOT i2c_pcie_POPULATED)
